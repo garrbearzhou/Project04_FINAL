@@ -106,11 +106,38 @@ def load_county_data() -> tuple[pd.DataFrame, bool]:
 
     try:
         if not cache.exists():
-            response = requests.get(DATA_URL, timeout=30)
+            response = requests.get(DATA_URL, timeout=60)
             response.raise_for_status()
             cache.write_bytes(response.content)
 
-        raw = pd.read_csv(cache, low_memory=False)
+        # CHR analytic CSVs have a human-readable header on row 0
+        # and the real machine-readable names on row 1.
+        raw = pd.read_csv(cache, header=1, low_memory=False)
+
+        # Be resilient if a future file flips header layout.
+        if "countycode" not in raw.columns and "County FIPS Code" in raw.columns:
+            raw = pd.read_csv(cache, header=0, low_memory=False)
+            raw = raw.rename(
+                columns={
+                    "State FIPS Code": "statecode",
+                    "County FIPS Code": "countycode",
+                    "5-digit FIPS Code": "fipscode",
+                    "State Abbreviation": "state",
+                    "Name": "county",
+                    "Children in Poverty raw value": "v024_rawvalue",
+                    "Median Household Income raw value": "v063_rawvalue",
+                    "Unemployment raw value": "v023_rawvalue",
+                    "Limited Access to Healthy Foods raw value": "v083_rawvalue",
+                    "% Rural raw value": "v058_rawvalue",
+                    "Population raw value": "v051_rawvalue",
+                    "Food Insecurity raw value": "v139_rawvalue",
+                }
+            )
+
+        if "countycode" not in raw.columns:
+            raise KeyError(
+                f"Unexpected CSV columns. First columns: {list(raw.columns[:8])}"
+            )
 
         county_codes = pd.to_numeric(raw["countycode"], errors="coerce")
         nc = raw[(raw["state"] == "NC") & (county_codes > 0)].copy()
@@ -130,7 +157,6 @@ def load_county_data() -> tuple[pd.DataFrame, bool]:
             "rural_pct",
             "food_insecurity_pct",
         ]
-
         for column in percent_columns:
             nc[column] = _convert_fraction_to_percent(nc[column])
 
@@ -262,4 +288,5 @@ def analyze_models() -> AnalysisResult:
 if __name__ == "__main__":
     result = analyze_models()
     print(result.report)
+
 

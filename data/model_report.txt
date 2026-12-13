@@ -1,8 +1,8 @@
-Rows: 60
-Source: SYNTHETIC DEMO DATA
+Rows: 100
+Source: 2025 County Health Rankings
 Evaluation: repeated 5-fold cross-validation
-Linear regression: MAE=1.30 points, RMSE=1.61, R²=0.63
-Random forest: MAE=1.56 points, RMSE=1.89, R²=0.50
+Linear regression: MAE=0.79 points, RMSE=1.06, R²=0.67
+Random forest: MAE=0.82 points, RMSE=1.08, R²=0.66
 Selected model: Linear regression
-More-rural county MAE: 1.09
-Less-rural county MAE: 1.56
+More-rural county MAE: 0.91
+Less-rural county MAE: 0.71
