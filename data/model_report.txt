@@ -1,0 +1,8 @@
+Rows: 60
+Source: SYNTHETIC DEMO DATA
+Evaluation: repeated 5-fold cross-validation
+Linear regression: MAE=1.30 points, RMSE=1.61, R²=0.63
+Random forest: MAE=1.56 points, RMSE=1.89, R²=0.50
+Selected model: Linear regression
+More-rural county MAE: 1.09
+Less-rural county MAE: 1.56
