@@ -77,7 +77,7 @@ def add_locations(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 
-
+# no EBT, WIC, SNAP, or pantry placements
 def trucks_only() -> dict:
     return {
         "pantries": {},
@@ -94,7 +94,7 @@ def trucks_only() -> dict:
 
 
 
-
+# placing the pantry on the UI
 def place_pantry(name: str):
     allowed = set(st.session_state.get("study_names", []))
     if name not in allowed:

@@ -19,8 +19,9 @@ In a simulation, how do interventions (new pantry, price change, transportation 
 
 12/8 - added in code for data_ml, simulation, main, and experiments. No changes to project idea thus far. 
 
-12/12 - got results of data_ml and experiments to adjust code. 
+12/12 - got results of data_ml and experiments to adjust code. Additionally, adjusted the plan for UI
 
+12/13 Research Log below
 # Research log
 
 

@@ -6,7 +6,7 @@ household roster. Incomes are treated as lognormal around that median with
 one shared spread, INCOME_SIGMA, which is not fit to these counties.
 """
 
-
+# imports
 import math
 
 
@@ -73,7 +73,7 @@ class InteractiveEnv(AllocationEnv):
         self.pantry_meals = np.zeros(n)
         super().__init__(counties, shocks, trucks, capacity)
 
-
+    # resetting the values
     def reset(self):
         self.snap_meals = np.zeros(self.n)
         self.wic_meals = np.zeros(self.n)
@@ -81,7 +81,7 @@ class InteractiveEnv(AllocationEnv):
         self.week_log = []
         return super().reset()
 
-
+    # logging results
     def _log_completed_week(self, week_number):
         coverage = self.coverage()
         for index, county in enumerate(self.counties):
@@ -101,7 +101,7 @@ class InteractiveEnv(AllocationEnv):
         self.served[index] += grant
         ledger[index] += grant
 
-
+    # starting the week for truck donations
     def _start_week(self):
         if self.week > 0:
             self._log_completed_week(self.week)
@@ -151,7 +151,7 @@ def _clean(value) -> float:
 
 
 
-
+# for SNAP, EBT and WIC
 def income_cutoff(percent_of_poverty: float) -> tuple[int, int]:
     """Annual and monthly gross-income line for a 3-person household."""
     annual = int(round(POVERTY_ANNUAL_HOUSEHOLD_OF_3 * float(percent_of_poverty) / 100.0))
@@ -160,7 +160,7 @@ def income_cutoff(percent_of_poverty: float) -> tuple[int, int]:
 
 
 
-
+# for the models
 def income_share(median_annual: float, percent_of_poverty: float) -> float:
     """Estimated share of households under a percent-of-poverty line."""
     median_annual = _clean(median_annual)
@@ -191,7 +191,7 @@ def program_effects(counties, snap_limit, snap_allotment, wic_limit, wic_allotme
 
 
 
-
+# loading counties in the data
 def load_counties(frame: pd.DataFrame) -> list[dict]:
     selected = select_counties(frame)
     if "median_household_income" not in selected.columns:
@@ -240,7 +240,7 @@ def make_chooser(truck_rule: str, qtables: dict):
 
 
 
-
+# the actual run
 def run_scenario(
     counties,
     truck_rule,
