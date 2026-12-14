@@ -1,0 +1,30 @@
+Counties in the allocation environment: Hyde, Union, Alleghany, Mecklenburg, Robeson
+Trucks per week: 12
+Truck capacity before the county size adjustment: 837.99
+Approximate share of one typical week's need that the trucks can move: 37%
+
+Why these counties were selected:
+     county                            reason  food_insecurity_pct  oof_prediction  residual  rural_pct        region
+       Hyde High need and most underpredicted                 21.6       16.465656 -5.134344 100.000000 Coastal Plain
+      Union  Lowest true food-insecurity rate                 10.5       11.022746  0.522746  27.632866      Piedmont
+  Alleghany                 Most rural county                 18.0       17.299888 -0.700112 100.000000     Mountains
+Mecklenburg                Least rural county                 11.8       12.572924  0.772924   0.844388      Piedmont
+    Robeson   Next most underpredicted county                 20.4       17.944116 -2.455884  76.014760 Coastal Plain
+
+Focus county for the prediction-error test: Hyde
+True rate 21.6%, out-of-fold prediction 16.5%.
+
+Mean and standard deviation over 10 training seeds:
+                           total_meals           worst_coverage        coverage_std          gini        focus_coverage       
+                                  mean       std           mean    std         mean    std   mean    std           mean    std
+policy                                                                                                                        
+Equal                        80652.157   150.689          0.183  0.005        0.304  0.002  0.212  0.003          1.000  0.000
+Greedy on shortfall         120098.922   574.758          0.000  0.000        0.286  0.003  0.777  0.025          0.000  0.000
+Proportional to prediction  110742.220     0.000          0.000  0.000        0.222  0.005  0.509  0.004          0.000  0.000
+Proportional to true rate   110742.220     0.000          0.000  0.000        0.222  0.005  0.509  0.004          0.000  0.000
+Q maximin                    84659.896  6453.771          0.265  0.108        0.302  0.025  0.219  0.012          1.000  0.000
+Q utilitarian               114125.887  6066.675          0.000  0.000        0.307  0.061  0.640  0.129          0.129  0.319
+
+Read focus_coverage on the prediction rule and the true-rate rule first.
+That difference is the allocation effect of the model error.
+Then compare Q utilitarian with Q maximin on total_meals and worst_coverage.

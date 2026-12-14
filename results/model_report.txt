@@ -1,0 +1,47 @@
+Counties: 100
+Source: 2025 County Health Rankings analytic file
+Food Environment Index was excluded because it is partly calculated from food insecurity.
+Random-fold evaluation: repeated 5-fold cross-validation (5 repeats).
+
+            model  mae_mean  mae_std  rmse_mean   r2_mean   r2_std
+ Ridge regression  0.791981 0.191329   1.054635  0.671808 0.160227
+Linear regression  0.793397 0.194646   1.060827  0.667665 0.164682
+    Random forest  0.823288 0.148928   1.083091  0.659346 0.126086
+    Mean baseline  1.517530 0.207927   1.956925 -0.074259 0.078835
+
+Chosen for out-of-fold predictions: Ridge regression
+Ridge MAE without limited food access: 0.76
+
+Region holdout (train on two regions, test on the third):
+  Mountains: 23 counties, MAE=0.91
+  Piedmont: 35 counties, MAE=0.75
+  Coastal Plain: 42 counties, MAE=0.89
+
+Mean out-of-fold residual (prediction minus actual):
+  More rural: -0.03
+  Less rural: 0.01
+  Highest-need quartile: -0.99
+A negative residual means the model underpredicted need.
+
+Standardized ridge coefficients:
+  median_household_income: -1.563
+  children_in_poverty_pct: -0.048
+  unemployment_pct: 0.143
+  log_population: 0.257
+  limited_access_healthy_food_pct: 0.266
+  rural_pct: 0.377
+
+Permutation importance from held-out folds:
+  limited_access_healthy_food_pct: -0.010
+  children_in_poverty_pct: 0.001
+  unemployment_pct: 0.012
+  log_population: 0.051
+  rural_pct: 0.071
+  median_household_income: 1.437
+
+Largest underpredictions (actual is higher than predicted):
+  Hyde: actual 21.6%, predicted 16.5%
+  Robeson: actual 20.4%, predicted 17.9%
+  Swain: actual 18.2%, predicted 16.0%
+  Scotland: actual 19.4%, predicted 17.5%
+  Surry: actual 17.9%, predicted 16.1%
