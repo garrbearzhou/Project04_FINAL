@@ -1,135 +1,128 @@
-"""Run repeatable comparisons and save a chart and CSV."""
+"""Compare baselines and learned rewards on normal roads and during an eastern closure."""
+
 
 from pathlib import Path
 
+
 import matplotlib.pyplot as plt
-import pandas as pd
+import numpy as np
+
 
 from data_ml import analyze_models
 from simulation import (
-    AllocationWorld,
-    QAllocator,
-    allocate_equal,
-    allocate_proportional,
-    select_counties,
+    LinearAllocator,
+    World,
+    policy_equal,
+    policy_logistics,
+    policy_proportional,
 )
 
 
-def evaluate_policy(selected, policy_factory, seeds=20, days=30):
-    records = []
 
+
+def learned_policy(agent, world):
+    carry = np.array([c.carryover for c in world.counties])
+    rural = np.array([c.rural for c in world.counties])
+    return lambda demand, supply, costs: agent.allocate(
+        demand, supply, costs, carry, rural
+    )
+
+
+
+
+def run(frame, policy_builder, closure=False, seeds=8, days=20):
+    served, worst, miles, gap = [], [], [], []
     for seed in range(seeds):
-        world = AllocationWorld(selected, seed=seed)
-        policy = policy_factory(world)
-
+        world = World(frame, seed=seed)
+        world.eastern_closure = closure
+        policy = policy_builder(world)
         for _ in range(days):
-            results = world.step(policy)
+            rows = world.step(policy)
+            served.append(sum(r["served"] for r in rows))
+            worst.append(max(r["shortfall_rate"] for r in rows))
+            miles.append(sum(r["miles"] * r["served"] for r in rows))
+            rural = [r["shortfall_rate"] for r in rows if r["rural"] >= 50]
+            urban = [r["shortfall_rate"] for r in rows if r["rural"] < 50]
+            gap.append(float(np.mean(rural) - np.mean(urban)))
+    return {
+        "meals": float(np.mean(served)),
+        "worst_shortfall": float(np.mean(worst)),
+        "meal_miles": float(np.mean(miles)),
+        "rural_minus_urban_shortfall": float(np.mean(gap)),
+    }
 
-            records.append(
-                {
-                    "seed": seed,
-                    "day": world.day,
-                    "demand": sum(row["demand"] for row in results),
-                    "served": sum(row["served"] for row in results),
-                    "shortfall": sum(row["shortfall"] for row in results),
-                    "worst_shortfall_rate": max(
-                        row["shortfall_rate"] for row in results
-                    ),
-                }
-            )
 
-    return pd.DataFrame(records)
 
 
 def main():
     analysis = analyze_models()
-    selected = select_counties(analysis.data)
+    print(analysis.report)
+    if analysis.used_demo_data:
+        raise SystemExit("Refusing to write final results from synthetic data.")
 
-    reference = AllocationWorld(selected)
 
-    total_agent = QAllocator(
-        reference.base_demands,
-        reference.supply,
-        "total",
-        seed=10,
-    )
-    equity_agent = QAllocator(
-        reference.base_demands,
-        reference.supply,
-        "equity",
-        seed=20,
-    )
+    probe = World(analysis.data)
+    base = np.array([
+        max(1.0, c.population * c.predicted / 1000.0) for c in probe.counties
+    ])
+    rural = np.array([c.rural for c in probe.counties])
+    agents = {}
+    for mode in ("meals", "equity"):
+        print(f"Searching {mode} policy...")
+        agent = LinearAllocator(mode, seed=10 if mode == "meals" else 20)
+        agent.train(base, probe.costs, rural, probe.supply)
+        agents[mode] = agent
 
-    total_agent.train()
-    equity_agent.train()
 
-    factories = {
-        "Equal": lambda world: (
-            lambda demands, supply: allocate_equal(demands, supply)
-        ),
-        "Need proportional": lambda world: (
-            lambda demands, supply: allocate_proportional(demands, supply)
-        ),
-        "RL total": lambda world: (
-            lambda demands, supply: total_agent.allocate(demands)
-        ),
-        "RL equity": lambda world: (
-            lambda demands, supply: equity_agent.allocate(demands)
-        ),
+    builders = {
+        "Equal": lambda world: policy_equal,
+        "Proportional": lambda world: policy_proportional,
+        "A* cost-aware": lambda world: policy_logistics,
+        "Learned meals": lambda world: learned_policy(agents["meals"], world),
+        "Learned equity": lambda world: learned_policy(agents["equity"], world),
     }
+    records = []
+    for closure, label in ((False, "Normal roads"), (True, "Eastern closure")):
+        for name, builder in builders.items():
+            print(f"Evaluating {name} / {label}")
+            records.append({"scenario": label, "policy": name, **run(analysis.data, builder, closure)})
 
-    all_results = []
-    summaries = []
 
-    for name, factory in factories.items():
-        result = evaluate_policy(selected, factory)
-        result["policy"] = name
-        all_results.append(result)
+    import pandas as pd
 
-        summaries.append(
-            {
-                "policy": name,
-                "mean_served": result["served"].mean(),
-                "mean_shortfall": result["shortfall"].mean(),
-                "mean_worst_county_shortfall": result[
-                    "worst_shortfall_rate"
-                ].mean(),
-            }
-        )
 
-    output = Path("data")
-    output.mkdir(exist_ok=True)
-
-    pd.concat(all_results).to_csv(
-        output / "policy_trials.csv",
-        index=False,
+    summary = pd.DataFrame(records)
+    Path("data").mkdir(exist_ok=True)
+    summary.to_csv("data/final_policy_summary.csv", index=False)
+    print("\n" + summary.to_string(index=False))
+    print(
+        "\nMeals should now match across policies. "
+        "Compare worst_shortfall and meal_miles."
     )
 
-    summary = pd.DataFrame(summaries)
-    summary.to_csv(output / "policy_summary.csv", index=False)
-    print(summary.to_string(index=False))
 
-    figure, axes = plt.subplots(1, 2, figsize=(11, 5))
+    policies = list(builders)
+    x = np.arange(len(policies))
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
+    for ax, column, title in (
+        (axes[0], "worst_shortfall", "Worst-county shortfall"),
+        (axes[1], "meal_miles", "Delivery burden (meal-miles)"),
+    ):
+        normal = summary[summary.scenario == "Normal roads"].set_index("policy").loc[policies]
+        closed = summary[summary.scenario == "Eastern closure"].set_index("policy").loc[policies]
+        ax.bar(x - 0.18, normal[column], width=0.36, label="Normal roads", color="#4c94ff")
+        ax.bar(x + 0.18, closed[column], width=0.36, label="Eastern closure", color="#eb5b5b")
+        ax.set_xticks(x, policies, rotation=20, ha="right")
+        ax.set_title(title)
+        ax.legend()
+    fig.tight_layout()
+    fig.savefig("data/final_policy_comparison.png", dpi=160)
+    print("Wrote data/final_policy_summary.csv and data/final_policy_comparison.png")
 
-    axes[0].bar(summary["policy"], summary["mean_served"])
-    axes[0].set_title("Average units served")
-    axes[0].tick_params(axis="x", rotation=20)
 
-    axes[1].bar(
-        summary["policy"],
-        summary["mean_worst_county_shortfall"],
-        color="tomato",
-    )
-    axes[1].set_title("Average worst-county shortfall")
-    axes[1].set_ylabel("Shortfall proportion")
-    axes[1].tick_params(axis="x", rotation=20)
-
-    figure.suptitle("Efficiency versus equity")
-    figure.tight_layout()
-    figure.savefig(output / "policy_comparison.png", dpi=180)
-    plt.show()
 
 
 if __name__ == "__main__":
     main()
+
 

@@ -1,361 +1,232 @@
-"""Agent-based county simulation and improved tabular Q-learning allocator."""
+"""100-county allocation. Learned policies must spend the whole supply."""
 
 
-from collections import defaultdict
 from dataclasses import dataclass
 
 
 import numpy as np
-import pandas as pd
+
+
+from routing import RoadNetwork
 
 
 
 
 @dataclass
-class HouseholdGroup:
-    vulnerability: float
-    base_need: float
+class County:
+    name: str
+    predicted: float
+    actual: float
+    rural: float
+    population: float
+    demand: float = 0.0
     carryover: float = 0.0
-    current_demand: float = 0.0
 
 
-    def generate_demand(self, rng: np.random.Generator) -> float:
-        shock = rng.lognormal(mean=0, sigma=0.15)
-        self.current_demand = self.base_need * shock + 0.25 * self.carryover
-        return self.current_demand
+    def refresh(self, rng, shock: float) -> float:
+        noise = float(rng.lognormal(0.0, 0.08))
+        self.demand = max(1.0, self.population * self.predicted / 1000.0 * noise * shock)
+        self.demand += 0.35 * self.carryover
+        return self.demand
 
 
     def receive(self, amount: float) -> float:
-        served = min(amount, self.current_demand)
-        self.carryover = max(0.0, self.current_demand - served)
+        served = min(self.demand, amount)
+        self.carryover = self.demand - served
         return served
 
 
 
 
-class CountyAgent:
-    def __init__(
-        self,
-        name: str,
-        prediction: float,
-        rural_pct: float,
-        base_demand: float,
-        rng: np.random.Generator,
-        group_count: int = 12,
-    ):
-        self.name = name
-        self.prediction = prediction
-        self.rural_pct = rural_pct
-
-
-        vulnerabilities = np.clip(
-            rng.beta(2, 3, group_count)
-            + prediction / 100
-            + rural_pct / 500,
-            0.05,
-            1.0,
-        )
-        weights = vulnerabilities / vulnerabilities.sum()
-        self.groups = [
-            HouseholdGroup(float(v), float(base_demand * weight))
-            for v, weight in zip(vulnerabilities, weights)
-        ]
-
-
-    def generate_demand(self, rng: np.random.Generator) -> float:
-        return sum(group.generate_demand(rng) for group in self.groups)
-
-
-    def serve(self, allocation: float) -> float:
-        remaining = allocation
-        served = 0.0
-        visited = set()
-
-
-        for idx, group in sorted(
-            enumerate(self.groups),
-            key=lambda item: item[1].vulnerability,
-            reverse=True,
-        ):
-            visited.add(idx)
-            got = group.receive(remaining)
-            served += got
-            remaining -= got
-            if remaining <= 0:
-                break
-
-
-        for idx, group in enumerate(self.groups):
-            if idx not in visited:
-                group.carryover = group.current_demand
-        return served
+def meals(frame):
+    out = frame.copy()
+    out["county"] = out["county"].str.replace(" County", "", regex=False)
+    return out.reset_index(drop=True)
 
 
 
 
-def select_counties(frame: pd.DataFrame, count: int = 8) -> pd.DataFrame:
-    ordered = frame.sort_values("predicted_food_insecurity_pct")
-    positions = np.linspace(0, len(ordered) - 1, count).round().astype(int)
-    return ordered.iloc[positions].drop_duplicates("county").reset_index(drop=True)
-
-
-
-
-def allocate_equal(demands: np.ndarray, supply: float) -> np.ndarray:
-    allocation = np.zeros_like(demands, dtype=float)
+def _allocate_capped(weights, demands, supply) -> np.ndarray:
+    """Give food in proportion to weights, never past demand, never past supply."""
+    allocation = np.zeros(len(demands))
     remaining = float(supply)
-
-
+    active = np.ones(len(demands), dtype=bool)
     for _ in range(len(demands)):
         unmet = np.maximum(0.0, demands - allocation)
-        active = unmet > 1e-6
-        if not active.any() or remaining <= 0:
+        active &= unmet > 1e-6
+        if remaining <= 1e-6 or not active.any():
             break
-        share = remaining / active.sum()
-        addition = np.minimum(unmet, share) * active
-        allocation += addition
-        remaining -= addition.sum()
+        usable = np.maximum(weights, 1e-6) * active
+        give = np.minimum(unmet, remaining * usable / usable.sum())
+        allocation += give
+        remaining -= give.sum()
     return allocation
 
 
 
 
-def allocate_proportional(demands: np.ndarray, supply: float) -> np.ndarray:
-    if demands.sum() <= 0:
-        return np.zeros_like(demands)
-    return np.minimum(demands, supply * demands / demands.sum())
+def policy_equal(demands, supply, _costs):
+    return _allocate_capped(np.ones(len(demands)), demands, supply)
 
 
 
 
-def _ratios(demands: np.ndarray, allocations: np.ndarray) -> np.ndarray:
-    unmet = np.maximum(0.0, demands - allocations)
-    return np.divide(unmet, demands, out=np.zeros_like(demands), where=demands > 1e-9)
+def policy_proportional(demands, supply, _costs):
+    return _allocate_capped(demands, demands, supply)
 
 
 
 
-class QAllocator:
-    """Tabular Q-learning that always spends leftover supply."""
+def policy_logistics(demands, supply, costs):
+    return _allocate_capped(demands / np.maximum(costs, 1.0), demands, supply)
 
 
-    def __init__(
-        self,
-        base_demands: np.ndarray,
-        supply: float,
-        reward_mode: str,
-        seed: int = 42,
-    ):
-        self.base_demands = np.asarray(base_demands, dtype=float)
-        self.supply = float(supply)
-        self.reward_mode = reward_mode
+
+
+class LinearAllocator:
+    """Policy search: try a scoring rule, keep it only when the reward improves."""
+
+
+    def __init__(self, mode: str, seed: int):
+        self.mode = mode
         self.rng = np.random.default_rng(seed)
-        self.n = len(self.base_demands)
-        self.steps = max(24, 5 * self.n)
-        self.chunk = self.supply / self.steps
-        self.q = defaultdict(lambda: np.zeros(self.n))
+        # bias, demand, inverse cost, rural share, log demand
+        if mode == "equity":
+            self.w = np.array([0.0, 1.5, 0.15, 0.25, 0.6])
+        else:
+            self.w = np.array([0.0, 0.7, 1.2, -0.1, 0.25])
 
 
-    def _state(self, demands, allocations, remaining_steps) -> tuple:
-        bins = np.digitize(_ratios(demands, allocations), [0.20, 0.45, 0.70])
-        step_bin = min(3, remaining_steps // max(1, self.steps // 3))
-        return tuple(bins.tolist() + [step_bin])
+    def _weights(self, demand, costs, rural) -> np.ndarray:
+        demand_n = demand / np.median(demand)
+        inv_cost = np.median(costs) / np.maximum(costs, 1.0)
+        rural_n = rural / 100.0
+        features = np.column_stack([
+            np.ones(len(demand)),
+            demand_n,
+            inv_cost,
+            rural_n,
+            np.log1p(demand_n),
+        ])
+        scores = features @ self.w
+        scores -= scores.max()
+        return np.exp(np.clip(scores, -8, 0))
 
 
-    def _valid(self, demands, allocations) -> np.ndarray:
-        unmet = np.maximum(0.0, demands - allocations)
-        return np.where(unmet > 1e-6)[0]
+    def allocate(self, demand, supply, costs, carry=None, rural=None):
+        if rural is None:
+            rural = np.zeros(len(demand))
+        # Yesterday's unmet need is part of today's claim.
+        claim = demand + (0.0 if carry is None else 0.25 * carry)
+        return _allocate_capped(self._weights(claim, costs, rural), demand, supply)
 
 
-    def _choose(self, state, valid, epsilon) -> int:
-        if self.rng.random() < epsilon:
-            return int(self.rng.choice(valid))
-        values = self.q[state][valid]
-        best = np.flatnonzero(values >= values.max() - 1e-12)
-        return int(valid[int(self.rng.choice(best))])
-
-
-    def _reward(self, amount, served, before, after) -> float:
-        efficiency = served / max(amount, 1e-9)
-        worst_drop = float(before.max() - after.max())
-        starved = float((after >= 0.999).sum())
-
-
-        if self.reward_mode == "equity":
-            return (
-                0.4 * efficiency
-                + 6.0 * worst_drop
-                - 2.5 * float(after.max())
-                - 0.6 * float(after.std())
-                - 3.0 * starved
-            )
-        return efficiency - 0.4 * float(after.max()) - 1.5 * starved
-
-
-    def _finish(self, demands, allocations, supply, equity: bool) -> np.ndarray:
-        """Use leftover supply. Equity mode fills the worst shortfall first."""
-        remaining = max(0.0, supply - float(allocations.sum()))
-        if remaining <= 1e-9:
-            return allocations
-
-
-        out = allocations.copy()
-        if not equity:
-            unmet = np.maximum(0.0, demands - out)
-            if unmet.sum() <= 1e-9:
-                return out
-            extra = np.minimum(unmet, remaining * unmet / unmet.sum())
-            return out + extra
-
-
-        # Greedy: keep giving the next chunk to the current worst county.
-        while remaining > 1e-6:
-            unmet = np.maximum(0.0, demands - out)
-            if unmet.sum() <= 1e-6:
-                break
-            ratios = _ratios(demands, out)
-            action = int(np.argmax(ratios))
-            give = min(remaining, unmet[action], max(self.chunk, remaining / self.n))
-            out[action] += give
-            remaining -= give
-        return out
-
-
-    def train(self, episodes: int = 6000) -> None:
-        alpha = 0.18
-        gamma = 0.92
-        equity = self.reward_mode == "equity"
-
-
-        for episode in range(episodes):
-            demands = self.base_demands * self.rng.uniform(0.80, 1.25, self.n)
-            allocations = np.zeros(self.n, dtype=float)
-            epsilon = max(0.08, 0.9 * (1.0 - episode / episodes))
-
-
-            for step in range(self.steps):
-                valid = self._valid(demands, allocations)
-                remaining_supply = self.supply - allocations.sum()
-                if len(valid) == 0 or remaining_supply <= 1e-9:
-                    break
-
-
-                state = self._state(demands, allocations, self.steps - step)
-                action = self._choose(state, valid, epsilon)
-                before = _ratios(demands, allocations)
-                unmet = np.maximum(0.0, demands - allocations)
-                amount = min(self.chunk, remaining_supply, unmet[action])
-                if amount <= 1e-9:
-                    continue
-
-
-                allocations[action] += amount
-                after = _ratios(demands, allocations)
-                reward = self._reward(amount, amount, before, after)
-
-
-                next_valid = self._valid(demands, allocations)
-                if len(next_valid) == 0:
-                    next_max = 0.0
-                else:
-                    next_state = self._state(
-                        demands, allocations, max(0, self.steps - step - 1)
-                    )
-                    next_max = float(self.q[next_state][next_valid].max())
-
-
-                old = self.q[state][action]
-                self.q[state][action] = old + alpha * (
-                    reward + gamma * next_max - old
+    def train(self, demands0, costs, rural, supply, episodes=60):
+        def score(weights) -> float:
+            saved = self.w
+            self.w = weights
+            rng = np.random.default_rng(123)
+            total = 0.0
+            for _ in range(8):
+                demand = demands0 * rng.uniform(0.9, 1.15, len(demands0))
+                trial_costs = costs * rng.uniform(0.85, 1.5, len(costs))
+                served = np.minimum(
+                    self.allocate(demand, supply, trial_costs, rural=rural),
+                    demand,
                 )
+                short = (demand - served) / np.maximum(demand, 1e-6)
+                miles_per_meal = np.sum(trial_costs * served) / max(served.sum(), 1.0)
+                if self.mode == "equity":
+                    total += -(short.max() + 0.4 * short.std())
+                else:
+                    total += -(miles_per_meal / 100.0 + 1.1 * short.max())
+            self.w = saved
+            return total / 8
 
 
-            self._finish(demands, allocations, self.supply, equity=equity)
-
-
-    def allocate(self, demands: np.ndarray) -> np.ndarray:
-        demands = np.asarray(demands, dtype=float)
-        allocations = np.zeros_like(demands, dtype=float)
-        equity = self.reward_mode == "equity"
-
-
-        for step in range(self.steps):
-            valid = self._valid(demands, allocations)
-            remaining_supply = self.supply - allocations.sum()
-            if len(valid) == 0 or remaining_supply <= 1e-9:
-                break
-
-
-            state = self._state(demands, allocations, self.steps - step)
-            values = self.q[state][valid]
-            best = np.flatnonzero(values >= values.max() - 1e-12)
-            action = int(valid[int(best[0])])
-            unmet = np.maximum(0.0, demands - allocations)
-            amount = min(self.chunk, remaining_supply, unmet[action])
-            allocations[action] += amount
-
-
-        return self._finish(demands, allocations, self.supply, equity=equity)
+        best = self.w.copy()
+        best_score = score(best)
+        spread = 0.25
+        for _ in range(episodes):
+            candidate = np.clip(best + self.rng.normal(0, spread, size=5), -3, 3)
+            candidate_score = score(candidate)
+            if candidate_score > best_score:
+                best, best_score = candidate, candidate_score
+                spread = min(0.4, spread * 1.04)
+            else:
+                spread = max(0.04, spread * 0.96)
+        self.w = best
 
 
 
 
-class AllocationWorld:
-    def __init__(self, selected: pd.DataFrame, seed: int = 42):
-        self.selected = selected.copy()
+class World:
+    def __init__(self, frame, seed: int = 7, supply_fraction: float = 0.62):
+        self.rows = meals(frame)
         self.rng = np.random.default_rng(seed)
         self.day = 0
-
-
-        need = selected["predicted_food_insecurity_pct"].to_numpy(float)
-        population = np.log1p(selected["population"].to_numpy(float))
-        population = (population - population.min()) / (
-            population.max() - population.min() + 1e-6
-        )
-        self.base_demands = 18 + 2.2 * need + 18 * population
-        self.supply = 0.58 * self.base_demands.sum()
-
-
+        self.eastern_closure = False
         self.counties = [
-            CountyAgent(
-                name=row["county"],
-                prediction=float(row["predicted_food_insecurity_pct"]),
-                rural_pct=float(row["rural_pct"]),
-                base_demand=float(base),
-                rng=self.rng,
+            County(
+                row.county,
+                float(row.predicted_food_insecurity_pct),
+                float(row.food_insecurity_pct),
+                float(row.rural_pct),
+                float(row.population),
             )
-            for (_, row), base in zip(selected.iterrows(), self.base_demands)
+            for row in self.rows.itertuples(index=False)
         ]
-        self.last_results = []
+        self.network = RoadNetwork([c.name for c in self.counties])
+        self.routes = [self.network.best_route(c.name) for c in self.counties]
+        self.costs = np.array([r.miles for r in self.routes])
+        base = np.array([
+            max(1.0, c.population * c.predicted / 1000.0) for c in self.counties
+        ])
+        self.supply = supply_fraction * float(base.sum())
+        self.last = []
+
+
+    def reroute(self):
+        self.routes = [
+            self.network.best_route(c.name, self.eastern_closure) for c in self.counties
+        ]
+        self.costs = np.array([r.miles for r in self.routes])
 
 
     def step(self, policy) -> list[dict]:
         self.day += 1
-        demands = np.array(
-            [county.generate_demand(self.rng) for county in self.counties],
-            dtype=float,
-        )
-        allocations = np.asarray(policy(demands, self.supply), dtype=float)
-        if allocations.sum() > self.supply + 1e-6:
-            allocations *= self.supply / allocations.sum()
+        self.reroute()
+        demands, carry, rural = [], [], []
+        for county in self.counties:
+            lon = self.network.nodes[county.name][0]
+            shock = 1.45 if self.eastern_closure and lon > -78.2 else 1.0
+            demands.append(county.refresh(self.rng, shock))
+            carry.append(county.carryover)
+            rural.append(county.rural)
+        demand = np.array(demands)
+        allocation = np.asarray(policy(demand, self.supply, self.costs), dtype=float)
+        if allocation.sum() > self.supply:
+            allocation *= self.supply / allocation.sum()
 
 
-        results = []
-        for county, demand, allocation in zip(self.counties, demands, allocations):
-            served = county.serve(float(allocation))
-            shortfall = max(0.0, demand - served)
-            results.append(
-                {
-                    "county": county.name,
-                    "predicted_need": county.prediction,
-                    "demand": demand,
-                    "allocated": float(allocation),
-                    "served": served,
-                    "shortfall": shortfall,
-                    "shortfall_rate": shortfall / max(demand, 1e-6),
-                }
-            )
-        self.last_results = results
-        return results
+        rows = []
+        for county, amount, route in zip(self.counties, allocation, self.routes):
+            served = county.receive(float(amount))
+            lon, lat = self.network.nodes[county.name]
+            rows.append({
+                "county": county.name,
+                "predicted": county.predicted,
+                "rural": county.rural,
+                "population": county.population,
+                "demand": county.demand,
+                "served": served,
+                "shortfall_rate": (county.demand - served) / county.demand,
+                "miles": route.miles,
+                "hub": route.hub,
+                "lon": lon,
+                "lat": lat,
+            })
+        self.last = rows
+        return rows
 
 
