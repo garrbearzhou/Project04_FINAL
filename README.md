@@ -383,6 +383,6 @@ I used AI as a coding and writing assistant. I did not copy another student's co
 
 Link to Claude chat: https://claude.ai/chat/dac410ac-6310-4679-b2eb-0d2ebcfd779e
 I also utilized Cursor to code my project because Claude's daily limit was not enough for me to have as many iterations as I wanted. 
-`RESEARCH_LOG.md` is the dated trail. A few lines at the top of that file are intentionally blank so I can add what I did in my own words before I turn the repository in.
+`RESEARCH_LOG.md` is the dated trail. 
 
 
